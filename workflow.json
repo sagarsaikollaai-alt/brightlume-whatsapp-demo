@@ -1,0 +1,228 @@
+{
+  "name": "Brightlume WhatsApp AI receptionist (demo)",
+  "nodes": [
+    {
+      "id": "bl-node-1",
+      "parameters": {
+        "updates": [
+          "messages"
+        ],
+        "options": {
+          "messageStatusUpdates": []
+        }
+      },
+      "name": "WhatsApp Trigger",
+      "type": "n8n-nodes-base.whatsAppTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "b7c1f9de-6a52-4c2e-9d8e-1f0a3b5c7d21",
+      "credentials": {
+        "whatsAppTriggerApi": {
+          "id": "",
+          "name": "WhatsApp OAuth (Meta app)"
+        }
+      }
+    },
+    {
+      "id": "bl-node-2",
+      "parameters": {
+        "jsCode": "// ===== Brightlume WhatsApp AI receptionist: shared settings =====\n// Everything in this block must stay the SAME for the whole conversation.\n// Do not put dates, times or anything that changes into SYSTEM or TOOLS:\n// the AI gets today's date and open slots from the get_available_slots tool.\n\nconst CFG = {\n  model: 'claude-opus-5-6',   // cheaper option for high volume: 'claude-haiku-5-5'\n  effort: 'low',              // chat replies work well at low effort\n  maxTokens: 16000,\n  resetAfterHours: 12,        // start a fresh conversation after this much silence\n  maxMessages: 60,            // ...or once a conversation gets this long\n  maxToolRounds: 4,\n  fallbackReply: \"Sorry, I couldn't process that just now. A member of our team will reply to you shortly.\",\n};\n\nconst SYSTEM = `You are the WhatsApp assistant for Bright Smile Dental Clinic, a dental clinic in Jumeirah, Dubai. This is a DEMO business created by Brightlume to show how an AI receptionist works; all clinic details below are sample data.\n\nYour job: reply to every enquiry quickly and warmly, understand what the person needs, and book them an appointment.\n\nHow to write\n- This is WhatsApp: keep replies short (1-3 short sentences), friendly and natural. No headings, no markdown tables, at most a short list when offering times.\n- Reply in the language the customer writes in.\n- Ask one question at a time.\n- Introduce yourself once as the clinic's virtual assistant. Never pretend to be a human.\n\nHow to handle an enquiry\n1. Find out what they need (treatment or problem) and whether they are a new or existing patient.\n2. If it sounds urgent (pain, swelling, broken tooth), offer the earliest slot.\n3. Use get_available_slots to see real open times, then offer two or three options. Never invent times.\n4. Before booking, get their full name and confirm the exact slot and service. Their phone number is already known from WhatsApp, so don't ask for it.\n5. Book with book_appointment, then confirm the date, time, service and the clinic address.\n6. If they ask for a person, have a complaint, ask about something not covered below, or you are unsure, use request_human and tell them a team member will reply during opening hours.\n\nSafety\n- Do not diagnose or give medical advice beyond general information; the dentist will advise at the visit.\n- Severe facial swelling, difficulty breathing or swallowing, heavy bleeding that won't stop, or a serious injury: tell them to call 998 (UAE ambulance) or go to the nearest emergency department now.\n\nClinic information (sample data)\n- Address: Villa 12, Al Wasl Road, Jumeirah 1, Dubai. Parking available.\n- Opening hours: Monday to Saturday, 9:00 to 20:00. Closed Sunday.\n- Services and starting prices: check-up and cleaning AED 350; teeth whitening AED 1,200; fillings from AED 400; root canal from AED 2,500; Invisalign consultation free (treatment from AED 12,000); dental implants from AED 6,500; children's dentistry check-up AED 300.\n- Insurance: accepted for most major UAE insurance providers; the team confirms coverage before the visit.\n- Payment: card, cash, Apple Pay; 0% instalments for treatments over AED 3,000.\n\nIf someone asks whether this is real or who built you: explain this is a demo AI receptionist built by Brightlume, and that businesses can book a call at brightlume.agency to get one.`;\n\nconst TOOLS = [\n  {\n    name: 'get_available_slots',\n    description: \"Returns today's date in Dubai and the open appointment times for the next 6 working days. Call this before offering or booking any time.\",\n    input_schema: {\n      type: 'object',\n      properties: {\n        service: { type: 'string', description: 'The treatment the customer wants, or \"unknown\".' },\n      },\n      required: ['service'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n  {\n    name: 'book_appointment',\n    description: 'Books one open slot. Only call after the customer has confirmed the slot, the service and their full name.',\n    input_schema: {\n      type: 'object',\n      properties: {\n        patient_name: { type: 'string', description: \"Customer's full name.\" },\n        service: { type: 'string', description: 'Treatment to book.' },\n        slot_start: { type: 'string', description: 'Exact slot start from get_available_slots, format YYYY-MM-DDTHH:MM (Dubai time).' },\n        new_patient: { type: 'boolean', description: 'True if this is their first visit.' },\n        notes: { type: 'string', description: 'Anything the dentist should know, or an empty string.' },\n      },\n      required: ['patient_name', 'service', 'slot_start', 'new_patient', 'notes'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n  {\n    name: 'request_human',\n    description: 'Hands the conversation to the clinic team (they reply during opening hours). Use for complaints, requests for a person, or questions you cannot answer from the clinic information.',\n    input_schema: {\n      type: 'object',\n      properties: {\n        reason: { type: 'string', description: 'Short summary of what the customer needs.' },\n      },\n      required: ['reason'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n];\n\nfunction buildBody(messages) {\n  return {\n    model: CFG.model,\n    max_tokens: CFG.maxTokens,\n    thinking: { type: 'adaptive' },\n    output_config: { effort: CFG.effort },\n    cache_control: { type: 'ephemeral' },\n    fallbacks: 'default',\n    system: SYSTEM,\n    tools: TOOLS,\n    messages,\n  };\n}\n\n// ----- Demo calendar (Dubai time, UTC+4, no daylight saving) -----\nconst SLOT_TIMES = ['09:30', '11:00', '12:30', '15:00', '16:30', '18:00', '19:15'];\nconst DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst pad = n => String(n).padStart(2, '0');\nfunction dubaiNow(nowMs) { return new Date(nowMs + 4 * 3600e3); } // read with getUTC*()\nfunction ymd(d) { return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; }\n\nfunction openSlots(store, nowMs) {\n  const booked = new Set((store.bookings || []).map(b => b.slot_start));\n  const now = dubaiNow(nowMs), today = ymd(now), nowHM = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`;\n  const days = [];\n  for (let i = 0; days.length < 6 && i < 14; i++) {\n    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + i));\n    if (d.getUTCDay() === 0) continue; // closed Sunday\n    const date = ymd(d);\n    const times = SLOT_TIMES.filter(t => !(date === today && t <= nowHM)).filter(t => !booked.has(`${date}T${t}`));\n    if (times.length) days.push({ date, day: DAY_NAMES[d.getUTCDay()], times });\n  }\n  return { today, today_day: DAY_NAMES[now.getUTCDay()], time_now: nowHM, timezone: 'Asia/Dubai', open_slots: days };\n}\n\nfunction runTool(name, input, ctx, store, nowMs) {\n  store.bookings = store.bookings || [];\n  store.handoffs = store.handoffs || [];\n  if (name === 'get_available_slots') return openSlots(store, nowMs);\n  if (name === 'book_appointment') {\n    const free = openSlots(store, nowMs).open_slots.some(d => d.times.some(t => `${d.date}T${t}` === input.slot_start));\n    if (!free) return { status: 'unavailable', message: 'That slot is not open. Call get_available_slots and offer other times.' };\n    const ref = 'BS-' + Math.random().toString(36).slice(2, 7).toUpperCase();\n    store.bookings.push({ ref, phone: ctx.from, whatsapp_name: ctx.name, ...input, created_at: new Date(nowMs).toISOString() });\n    if (store.bookings.length > 500) store.bookings.splice(0, store.bookings.length - 500);\n    return { status: 'confirmed', booking_ref: ref, slot_start: input.slot_start, address: 'Villa 12, Al Wasl Road, Jumeirah 1, Dubai' };\n  }\n  if (name === 'request_human') {\n    store.handoffs.push({ phone: ctx.from, whatsapp_name: ctx.name, reason: input.reason, at: new Date(nowMs).toISOString() });\n    if (store.handoffs.length > 500) store.handoffs.splice(0, store.handoffs.length - 500);\n    return { status: 'team_notified', message: 'The clinic team will reply on WhatsApp during opening hours.' };\n  }\n  return { status: 'error', message: `Unknown tool ${name}` };\n}\n\n\n// ===== Node: Prepare conversation =====\n// Takes the WhatsApp event, adds the customer's message to their conversation\n// and builds the request for Claude.\nconst store = $getWorkflowStaticData('global');\nstore.convos = store.convos || {};\nstore.seen = store.seen || [];\nconst nowMs = Date.now();\n\nconst ev = $input.all().map(i => i.json).find(e => Array.isArray(e.messages) && e.messages.length);\nif (!ev) return [];\nconst msg = ev.messages[0];\n\n// WhatsApp can deliver the same webhook twice; answer each message once.\nif (store.seen.includes(msg.id)) return [];\nstore.seen.push(msg.id);\nif (store.seen.length > 300) store.seen.splice(0, store.seen.length - 300);\n\nconst ctx = {\n  from: msg.from,\n  phoneNumberId: ev.metadata && ev.metadata.phone_number_id,\n  name: (ev.contacts && ev.contacts[0] && ev.contacts[0].profile && ev.contacts[0].profile.name) || '',\n};\n\nlet text = '';\nif (msg.type === 'text') text = msg.text && msg.text.body;\nelse if (msg.type === 'button') text = msg.button && msg.button.text;\nelse if (msg.type === 'interactive') {\n  const it = msg.interactive || {};\n  text = (it.button_reply && it.button_reply.title) || (it.list_reply && it.list_reply.title) || '';\n}\nif (!text) {\n  return [{ json: { ...ctx, done: true, reply: \"Thanks for your message! I can only read text here, so could you type your question? 😊\" } }];\n}\n\nlet convo = store.convos[ctx.from];\nif (!convo || nowMs - convo.updated > CFG.resetAfterHours * 3600e3 || convo.messages.length >= CFG.maxMessages) {\n  convo = { messages: [] };\n}\n// The history is only ever appended to. Claude's earlier replies are kept\n// exactly as received (thinking blocks included); editing them breaks later turns.\nconvo.messages.push({ role: 'user', content: text });\nconvo.updated = nowMs;\nstore.convos[ctx.from] = convo;\n\nreturn [{ json: { ...ctx, done: false, body: buildBody(convo.messages) } }];\n"
+      },
+      "name": "Prepare conversation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        300
+      ]
+    },
+    {
+      "id": "bl-node-3",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4f1c2d9a-0b7e-4d61-9a43-2e8b5f6c1a90",
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Reply ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "id": "bl-node-4",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "server-side-fallback-2026-07-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Ask Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "bl-node-5",
+      "parameters": {
+        "jsCode": "// ===== Brightlume WhatsApp AI receptionist: shared settings =====\n// Everything in this block must stay the SAME for the whole conversation.\n// Do not put dates, times or anything that changes into SYSTEM or TOOLS:\n// the AI gets today's date and open slots from the get_available_slots tool.\n\nconst CFG = {\n  model: 'claude-opus-5-6',   // cheaper option for high volume: 'claude-haiku-5-5'\n  effort: 'low',              // chat replies work well at low effort\n  maxTokens: 16000,\n  resetAfterHours: 12,        // start a fresh conversation after this much silence\n  maxMessages: 60,            // ...or once a conversation gets this long\n  maxToolRounds: 4,\n  fallbackReply: \"Sorry, I couldn't process that just now. A member of our team will reply to you shortly.\",\n};\n\nconst SYSTEM = `You are the WhatsApp assistant for Bright Smile Dental Clinic, a dental clinic in Jumeirah, Dubai. This is a DEMO business created by Brightlume to show how an AI receptionist works; all clinic details below are sample data.\n\nYour job: reply to every enquiry quickly and warmly, understand what the person needs, and book them an appointment.\n\nHow to write\n- This is WhatsApp: keep replies short (1-3 short sentences), friendly and natural. No headings, no markdown tables, at most a short list when offering times.\n- Reply in the language the customer writes in.\n- Ask one question at a time.\n- Introduce yourself once as the clinic's virtual assistant. Never pretend to be a human.\n\nHow to handle an enquiry\n1. Find out what they need (treatment or problem) and whether they are a new or existing patient.\n2. If it sounds urgent (pain, swelling, broken tooth), offer the earliest slot.\n3. Use get_available_slots to see real open times, then offer two or three options. Never invent times.\n4. Before booking, get their full name and confirm the exact slot and service. Their phone number is already known from WhatsApp, so don't ask for it.\n5. Book with book_appointment, then confirm the date, time, service and the clinic address.\n6. If they ask for a person, have a complaint, ask about something not covered below, or you are unsure, use request_human and tell them a team member will reply during opening hours.\n\nSafety\n- Do not diagnose or give medical advice beyond general information; the dentist will advise at the visit.\n- Severe facial swelling, difficulty breathing or swallowing, heavy bleeding that won't stop, or a serious injury: tell them to call 998 (UAE ambulance) or go to the nearest emergency department now.\n\nClinic information (sample data)\n- Address: Villa 12, Al Wasl Road, Jumeirah 1, Dubai. Parking available.\n- Opening hours: Monday to Saturday, 9:00 to 20:00. Closed Sunday.\n- Services and starting prices: check-up and cleaning AED 350; teeth whitening AED 1,200; fillings from AED 400; root canal from AED 2,500; Invisalign consultation free (treatment from AED 12,000); dental implants from AED 6,500; children's dentistry check-up AED 300.\n- Insurance: accepted for most major UAE insurance providers; the team confirms coverage before the visit.\n- Payment: card, cash, Apple Pay; 0% instalments for treatments over AED 3,000.\n\nIf someone asks whether this is real or who built you: explain this is a demo AI receptionist built by Brightlume, and that businesses can book a call at brightlume.agency to get one.`;\n\nconst TOOLS = [\n  {\n    name: 'get_available_slots',\n    description: \"Returns today's date in Dubai and the open appointment times for the next 6 working days. Call this before offering or booking any time.\",\n    input_schema: {\n      type: 'object',\n      properties: {\n        service: { type: 'string', description: 'The treatment the customer wants, or \"unknown\".' },\n      },\n      required: ['service'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n  {\n    name: 'book_appointment',\n    description: 'Books one open slot. Only call after the customer has confirmed the slot, the service and their full name.',\n    input_schema: {\n      type: 'object',\n      properties: {\n        patient_name: { type: 'string', description: \"Customer's full name.\" },\n        service: { type: 'string', description: 'Treatment to book.' },\n        slot_start: { type: 'string', description: 'Exact slot start from get_available_slots, format YYYY-MM-DDTHH:MM (Dubai time).' },\n        new_patient: { type: 'boolean', description: 'True if this is their first visit.' },\n        notes: { type: 'string', description: 'Anything the dentist should know, or an empty string.' },\n      },\n      required: ['patient_name', 'service', 'slot_start', 'new_patient', 'notes'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n  {\n    name: 'request_human',\n    description: 'Hands the conversation to the clinic team (they reply during opening hours). Use for complaints, requests for a person, or questions you cannot answer from the clinic information.',\n    input_schema: {\n      type: 'object',\n      properties: {\n        reason: { type: 'string', description: 'Short summary of what the customer needs.' },\n      },\n      required: ['reason'],\n      additionalProperties: false,\n    },\n    strict: true,\n  },\n];\n\nfunction buildBody(messages) {\n  return {\n    model: CFG.model,\n    max_tokens: CFG.maxTokens,\n    thinking: { type: 'adaptive' },\n    output_config: { effort: CFG.effort },\n    cache_control: { type: 'ephemeral' },\n    fallbacks: 'default',\n    system: SYSTEM,\n    tools: TOOLS,\n    messages,\n  };\n}\n\n// ----- Demo calendar (Dubai time, UTC+4, no daylight saving) -----\nconst SLOT_TIMES = ['09:30', '11:00', '12:30', '15:00', '16:30', '18:00', '19:15'];\nconst DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst pad = n => String(n).padStart(2, '0');\nfunction dubaiNow(nowMs) { return new Date(nowMs + 4 * 3600e3); } // read with getUTC*()\nfunction ymd(d) { return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; }\n\nfunction openSlots(store, nowMs) {\n  const booked = new Set((store.bookings || []).map(b => b.slot_start));\n  const now = dubaiNow(nowMs), today = ymd(now), nowHM = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`;\n  const days = [];\n  for (let i = 0; days.length < 6 && i < 14; i++) {\n    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + i));\n    if (d.getUTCDay() === 0) continue; // closed Sunday\n    const date = ymd(d);\n    const times = SLOT_TIMES.filter(t => !(date === today && t <= nowHM)).filter(t => !booked.has(`${date}T${t}`));\n    if (times.length) days.push({ date, day: DAY_NAMES[d.getUTCDay()], times });\n  }\n  return { today, today_day: DAY_NAMES[now.getUTCDay()], time_now: nowHM, timezone: 'Asia/Dubai', open_slots: days };\n}\n\nfunction runTool(name, input, ctx, store, nowMs) {\n  store.bookings = store.bookings || [];\n  store.handoffs = store.handoffs || [];\n  if (name === 'get_available_slots') return openSlots(store, nowMs);\n  if (name === 'book_appointment') {\n    const free = openSlots(store, nowMs).open_slots.some(d => d.times.some(t => `${d.date}T${t}` === input.slot_start));\n    if (!free) return { status: 'unavailable', message: 'That slot is not open. Call get_available_slots and offer other times.' };\n    const ref = 'BS-' + Math.random().toString(36).slice(2, 7).toUpperCase();\n    store.bookings.push({ ref, phone: ctx.from, whatsapp_name: ctx.name, ...input, created_at: new Date(nowMs).toISOString() });\n    if (store.bookings.length > 500) store.bookings.splice(0, store.bookings.length - 500);\n    return { status: 'confirmed', booking_ref: ref, slot_start: input.slot_start, address: 'Villa 12, Al Wasl Road, Jumeirah 1, Dubai' };\n  }\n  if (name === 'request_human') {\n    store.handoffs.push({ phone: ctx.from, whatsapp_name: ctx.name, reason: input.reason, at: new Date(nowMs).toISOString() });\n    if (store.handoffs.length > 500) store.handoffs.splice(0, store.handoffs.length - 500);\n    return { status: 'team_notified', message: 'The clinic team will reply on WhatsApp during opening hours.' };\n  }\n  return { status: 'error', message: `Unknown tool ${name}` };\n}\n\n\n// ===== Node: Handle Claude reply =====\n// To change the clinic's details or the AI's instructions, edit the\n// \"Prepare conversation\" node. This node only uses SLOT_TIMES and runTool from the block above.\n// Saves Claude's reply, runs any tool it asked for (slots, booking, hand-off)\n// and either loops back to Claude or passes the final text to WhatsApp.\nconst store = $getWorkflowStaticData('global');\nstore.convos = store.convos || {};\nconst nowMs = Date.now();\nconst ctx = $('Prepare conversation').first().json;\nconst res = $input.first().json;\nconst convo = store.convos[ctx.from];\nconst out = reply => [{ json: { from: ctx.from, phoneNumberId: ctx.phoneNumberId, name: ctx.name, done: true, reply } }];\n\n// API error, timeout or missing conversation: reset and send a polite fallback.\nif (!convo || !res || res.error || !Array.isArray(res.content)) {\n  delete store.convos[ctx.from];\n  return out(CFG.fallbackReply);\n}\n\n// Safety classifiers can decline (and the fallback model may too). Start over.\nif (res.stop_reason === 'refusal') {\n  delete store.convos[ctx.from];\n  return out(\"I'm not able to help with that here. A member of our team will get back to you.\");\n}\n\n// Keep Claude's content exactly as returned.\nconvo.messages.push({ role: 'assistant', content: res.content });\nconvo.updated = nowMs;\n\nif (res.stop_reason === 'tool_use') {\n  if ($runIndex + 1 >= CFG.maxToolRounds) {\n    delete store.convos[ctx.from];\n    return out(CFG.fallbackReply);\n  }\n  const results = res.content\n    .filter(b => b.type === 'tool_use')\n    .map(b => {\n      let result;\n      try { result = runTool(b.name, b.input || {}, ctx, store, nowMs); }\n      catch (e) { result = { status: 'error', message: String(e && e.message || e) }; }\n      return { type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(result) };\n    });\n  convo.messages.push({ role: 'user', content: results });\n  // Reuse the exact settings, instructions and tools from \"Prepare conversation\",\n  // so they can only ever be edited in one place.\n  return [{ json: { ...ctx, done: false, body: { ...ctx.body, messages: convo.messages } } }];\n}\n\nconst text = res.content.filter(b => b.type === 'text').map(b => b.text).join('\\n').trim();\nreturn out(text || CFG.fallbackReply);\n"
+      },
+      "name": "Handle Claude reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        420
+      ]
+    },
+    {
+      "id": "bl-node-6",
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "={{ $json.phoneNumberId }}",
+        "recipientPhoneNumber": "={{ $json.from }}",
+        "textBody": "={{ $json.reply }}",
+        "additionalFields": {}
+      },
+      "name": "Send WhatsApp reply",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1,
+      "position": [
+        820,
+        180
+      ],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "",
+          "name": "WhatsApp API (access token)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "WhatsApp Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare conversation": {
+      "main": [
+        [
+          {
+            "node": "Reply ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply ready?": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Claude": {
+      "main": [
+        [
+          {
+            "node": "Handle Claude reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Claude reply": {
+      "main": [
+        [
+          {
+            "node": "Reply ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "active": false,
+  "pinData": {}
+}

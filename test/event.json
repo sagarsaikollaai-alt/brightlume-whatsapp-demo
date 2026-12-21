@@ -1,0 +1,1 @@
+[{"messaging_product":"whatsapp","metadata":{"display_phone_number":"15550001111","phone_number_id":"123456789012345"},"contacts":[{"profile":{"name":"Sarah"},"wa_id":"971500000001"}],"messages":[{"from":"971500000001","id":"wamid.TEST1","timestamp":"1766300000","type":"text","text":{"body":"Hi, I have tooth pain since yesterday. Can I come tomorrow?"}}],"field":"messages"}]
